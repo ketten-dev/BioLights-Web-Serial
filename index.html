@@ -102,8 +102,9 @@
                 <canvas id="pwmChart"></canvas>
             </div>
             <div class="mt-6 pt-6 border-t">
-                <h3 class="text-lg font-bold mb-2">Measured Spectrum</h3>
-                <div class="w-full h-48">
+                <h3 class="text-lg font-bold mb-1">Spectrum</h3>
+                <p class="text-xs text-gray-500 mb-2">The sensor measures <strong>lamp + daylight</strong> together. After calibration the controller estimates the daylight and the lamps only add what is missing to reach the <strong>target</strong> (your setpoints).</p>
+                <div class="w-full h-56">
                     <canvas id="spectrumChart"></canvas>
                 </div>
             </div>
@@ -145,6 +146,10 @@
                     <input type="file" id="fileInputScenario" accept=".json" class="hidden">
                 </div>
                 <div id="sensorSettingsForm" class="mb-4"></div>
+                <div class="mb-4 flex items-center gap-3">
+                    <button id="btnCalibrate" type="button" class="text-xs bg-violet-600 text-white px-2 py-1 rounded hover:bg-violet-700" onclick="sendSensorCommand('CALIBRATE')">Calibrate lamp</button>
+                    <span class="text-xs text-gray-500">Measures how the sensor sees each lamp channel (about 10 s; the channels light up one by one). Needed for daylight compensation; steady daylight does not disturb it.</span>
+                </div>
                 <div id="sensorReadingsList" class="text-sm text-gray-600"></div>
 
                 <div class="mt-4 pt-4 border-t">
@@ -207,6 +212,7 @@
 
     <script src="js/interpolation.js"></script>
     <script src="js/sensor-protocol.js"></script>
+    <script src="js/daylight-control.js"></script>
     <script src="js/sensor-mock.js"></script>
     <script src="js/wavelength-color.js"></script>
     <script src="js/spectrum-curve.js"></script>
@@ -581,6 +587,19 @@
         let lastSensorInfo = null;
         let lastSensorSettings = null;
         let lastSensorValues = null;
+        // Na kalibratie stuurt de controller (of de Mock) ook de lampbijdrage en de
+        // wenswaarde in dezelfde sensoreenheden mee; daglicht = gemeten - lamp.
+        let lastLampValues = null;
+        let lastTargetValues = null;
+
+        // Wenswaarde per kanaal (0-100) op tijdstip nowMinutes volgens de setpoints in de preview
+        function currentTargetDuty(nowMinutes) {
+            const sorted = setpointsData
+                .map(sp => ({ time: getMins(sp.time), values: sp.values }))
+                .sort((a, b) => a.time - b.time);
+            const frame = interpolateFrame(sorted, nowMinutes);
+            return [0, 1, 2, 3, 4, 5].map(c => Math.max(0, Math.min(100, interpolateValue(frame, nowMinutes, c))));
+        }
 
         function handleSensorInfoLine(line) {
             const parsed = parseSensorInfoLine(line);
@@ -608,7 +627,19 @@
             const parsed = parseSensorDataLine(line);
             if (!parsed) return;
             lastSensorValues = parsed;
+            lastLampValues = null; // nieuwe meetronde: lamp/doel komen direct hierna (indien gekalibreerd)
+            lastTargetValues = null;
             if (lastSensorInfo) {
+                renderSensorReadings(lastSensorInfo.bands, lastSensorValues);
+                renderSpectrumChart(lastSensorInfo.bands, lastSensorValues);
+            }
+        }
+
+        function handleBandLine(kind, line) {
+            const parsed = parseBandLine(kind, line);
+            if (!parsed) return;
+            if (kind === 'SENSOR_LAMP') lastLampValues = parsed; else lastTargetValues = parsed;
+            if (lastSensorInfo && lastSensorValues) {
                 renderSensorReadings(lastSensorInfo.bands, lastSensorValues);
                 renderSpectrumChart(lastSensorInfo.bands, lastSensorValues);
             }
@@ -727,7 +758,7 @@
             // 2. Reguliere hardware / mock-sensor protocolcommando's (bv. SENSOR_READ, SENSOR_SET|..., READ)
             if (sensorMode === 'mock' && sensorScenario) {
                 const now = getEffectiveTimeMins();
-                mockHandleCommand(sensorScenario, line, now).forEach(processIncomingLine);
+                mockHandleCommand(sensorScenario, line, now, currentTargetDuty(now)).forEach(processIncomingLine);
                 logToTerminal('TX', line);
             } else if (serialWriter) {
                 serialWriter.write(new TextEncoder().encode(line + '\n'));
@@ -757,27 +788,40 @@
 
         function applySensorSetting(key) {
             const input = document.getElementById(`sensorSetting_${key}`);
-            const value = parseFloat(input.value);
-            const line = formatSensorSetLine(key, value);
+            sendSensorCommand(formatSensorSetLine(key, parseFloat(input.value)));
+        }
+
+        // Sensorcommando (SENSOR_SET|..., CALIBRATE) naar de Mock of de controller
+        function sendSensorCommand(line) {
             if (sensorMode === 'mock' && sensorScenario) {
                 const now = getEffectiveTimeMins();
-                mockHandleCommand(sensorScenario, line, now).forEach(processIncomingLine);
-            } else if (sensorMode === 'live' && serialWriter) {
+                logToTerminal('TX', line);
+                mockHandleCommand(sensorScenario, line, now, currentTargetDuty(now)).forEach(processIncomingLine);
+            } else if (serialWriter) {
                 serialWriter.write(new TextEncoder().encode(line + '\n'));
                 logToTerminal('TX', line);
+            } else {
+                logToTerminal('ERR', 'Select Sensor "Mock", or connect via Serial first.');
             }
         }
 
         function renderSensorReadings(bands, values) {
             const container = document.getElementById('sensorReadingsList');
             if (!bands || !values) { container.innerHTML = ''; return; }
+            const lamp = lastLampValues && lastLampValues.length === values.length ? lastLampValues : null;
+            const target = lastTargetValues && lastTargetValues.length === values.length ? lastTargetValues : null;
+            const cell = v => `<td class="py-1">${v === null ? '—' : v.toFixed(3)}</td>`;
             const rows = bands.map((b, i) => `<tr>
                 <td class="py-1">${b.label}</td>
                 <td class="py-1">${b.wavelength_nm !== null ? b.wavelength_nm + 'nm' : '—'}</td>
-                <td class="py-1">${(values[i] ?? 0).toFixed(3)}</td>
+                ${cell(values[i] ?? 0)}
+                ${lamp ? cell(lamp[i]) + cell(Math.max(0, (values[i] ?? 0) - lamp[i])) : ''}
+                ${target ? cell(target[i]) : ''}
             </tr>`).join('');
+            const extraHead = (lamp ? '<th class="text-left">Lamp</th><th class="text-left">Daylight</th>' : '')
+                + (target ? '<th class="text-left">Target</th>' : '');
             container.innerHTML = `<table class="w-full text-xs">
-                <thead><tr><th class="text-left">Band</th><th class="text-left">Golflengte</th><th class="text-left">Waarde</th></tr></thead>
+                <thead><tr><th class="text-left">Band</th><th class="text-left">Wavelength</th><th class="text-left">Measured</th>${extraHead}</tr></thead>
                 <tbody>${rows}</tbody>
             </table>`;
         }
@@ -815,36 +859,45 @@
         // displayTimeMins/de sleepbare tijdlijn-cursor in de hoofdgrafiek.
         // Aanroepen met null (geen sensor-data) wist een bestaande grafiek i.p.v.
         // te tekenen, zodat dit ook dient als reset-functie bij Sensor-modus "Off".
+        // Datasets: 0 = gemeten (kleurverloop), 1 = daglicht, 2 = lamp, 3 = doel.
+        // Zonder kalibratie (geen SENSOR_LAMP/TARGET) blijven 1-3 leeg.
         function renderSpectrumChart(bands, values) {
-            if (!bands || !values) {
-                if (spectrumChart) {
-                    spectrumChart.data.datasets[0].data = [];
-                    spectrumChart.update('none');
-                }
-                return;
+            const toPoints = vec => computeSpectrumCurve(bands, vec, { rangeMin: 350, rangeMax: 1000, stepNm: 2 })
+                .map(p => ({ x: p.wavelength, y: p.intensity }));
+            let series = [[], [], [], []];
+            if (bands && values) {
+                const lamp = lastLampValues && lastLampValues.length === values.length ? lastLampValues : null;
+                const target = lastTargetValues && lastTargetValues.length === values.length ? lastTargetValues : null;
+                series = [
+                    toPoints(values),
+                    lamp ? toPoints(values.map((v, i) => Math.max(0, v - lamp[i]))) : [],
+                    lamp ? toPoints(lamp) : [],
+                    target ? toPoints(target) : []
+                ];
             }
 
-            const curve = computeSpectrumCurve(bands, values, { rangeMin: 350, rangeMax: 1000, stepNm: 2 });
-            const points = curve.map(p => ({ x: p.wavelength, y: p.intensity }));
-
             if (spectrumChart) {
-                spectrumChart.data.datasets[0].data = points;
+                series.forEach((data, i) => { spectrumChart.data.datasets[i].data = data; });
+                spectrumChart.options.plugins.legend.display = series[2].length > 0;
                 spectrumChart.update('none');
                 return;
             }
+            if (!bands || !values) return;
 
+            const line = (label, color, extra = {}) => ({
+                label, borderColor: color, borderWidth: 2, fill: false, pointRadius: 0, tension: 0.3, ...extra
+            });
             const ctx = document.getElementById('spectrumChart').getContext('2d');
             spectrumChart = new Chart(ctx, {
                 type: 'line',
                 data: {
-                    datasets: [{
-                        data: points,
-                        borderColor: '#94a3b8',
-                        borderWidth: 1,
-                        fill: 'origin',
-                        pointRadius: 0,
-                        tension: 0.3
-                    }]
+                    datasets: [
+                        // 'order': hoger = eerder getekend, dus de gevulde meetcurve onderop
+                        line('Measured (lamp + daylight)', '#94a3b8', { data: series[0], borderWidth: 1, fill: 'origin', order: 4 }),
+                        line('Daylight', '#d97706', { data: series[1], borderDash: [4, 3], order: 2 }),
+                        line('Lamp', '#312e81', { data: series[2], borderWidth: 2.5, order: 1 }),
+                        line('Target', '#111827', { data: series[3], borderDash: [6, 4], borderWidth: 2, order: 0 })
+                    ]
                 },
                 options: {
                     responsive: true,
@@ -852,7 +905,7 @@
                     animation: false,
                     interaction: { mode: 'nearest', intersect: false },
                     plugins: {
-                        legend: { display: false },
+                        legend: { display: series[2].length > 0, labels: { boxHeight: 2, font: { size: 11 } } },
                         tooltip: {
                             callbacks: {
                                 title: (context) => `${Math.round(context[0].parsed.x)}nm`
@@ -868,7 +921,7 @@
                         },
                         y: {
                             min: 0,
-                            title: { display: true, text: 'Intensity' }
+                            title: { display: true, text: 'Sensor counts' }
                         }
                     }
                 },
@@ -902,7 +955,7 @@
 
             const isQuiet = line.startsWith("STATE|") || line.startsWith("DUTY|") || line.startsWith("EMPTY|") ||
                 line.startsWith("SENSOR_INFO|") || line.startsWith("SENSOR_SETTINGS|") || line.startsWith("SENSOR_DATA|") ||
-                line.startsWith("SENSOR_DEBUG_INFO|");
+                line.startsWith("SENSOR_DEBUG_INFO|") || line.startsWith("SENSOR_LAMP|") || line.startsWith("SENSOR_TARGET|");
             if (!isQuiet) {
                 logToTerminal('RX', line);
             }
@@ -928,8 +981,14 @@
                 handleSensorSettingsLine(line);
             } else if (line.startsWith("SENSOR_DATA|")) {
                 handleSensorDataLine(line);
+            } else if (line.startsWith("SENSOR_LAMP|")) {
+                handleBandLine('SENSOR_LAMP', line);
+            } else if (line.startsWith("SENSOR_TARGET|")) {
+                handleBandLine('SENSOR_TARGET', line);
             } else if (line.startsWith("SENSOR_DEBUG_INFO|")) {
                 handleSensorDebugInfoLine(line);
+            } else if (line.startsWith("CAL|OK")) {
+                logToTerminal('INFO', 'Calibration complete: the controller now compensates for daylight (Sensor setting daylight_compensation).');
             }
         }
 
@@ -1274,7 +1333,7 @@
         function tickSensorPoll() {
             if (sensorMode === 'mock' && sensorScenario) {
                 const now = getEffectiveTimeMins();
-                mockHandleCommand(sensorScenario, SENSOR_READ_LINE, now).forEach(processIncomingLine);
+                mockHandleCommand(sensorScenario, SENSOR_READ_LINE, now, currentTargetDuty(now)).forEach(processIncomingLine);
             } else if (sensorMode === 'live' && serialWriter) {
                 serialWriter.write(new TextEncoder().encode(SENSOR_READ_LINE + '\n'));
                 logToTerminal('TX', SENSOR_READ_LINE);
@@ -1298,6 +1357,8 @@
             lastSensorInfo = null;
             lastSensorSettings = null;
             lastSensorValues = null;
+            lastLampValues = null;
+            lastTargetValues = null;
             document.getElementById('sensorSettingsForm').innerHTML = '';
             document.getElementById('sensorReadingsList').innerHTML = '';
             document.getElementById('sensorDebugInfoPanel').innerHTML = '';
@@ -1731,7 +1792,7 @@
                             }
                         },
                         scales: {
-                            y: { min: 0, max: 100, title: { display: true, text: 'Duty Cycle (%)' } }, 
+                            y: { min: 0, max: 100, title: { display: true, text: 'Target light (% of channel)' } }, 
                             x: {
                                 type: 'linear', // Lineaire (Wiskundige) as, anders is slepen onmogelijk
                                 min: 0,

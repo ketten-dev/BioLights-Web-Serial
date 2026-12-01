@@ -57,13 +57,24 @@ function parseSensorSettingsLine(line) {
     });
 }
 
+// Bandwaarden in sensor-"basic counts" (ruwe telling / (gain x integratietijd)):
+// SENSOR_DATA = gemeten (lamp + daglicht), SENSOR_LAMP = bijdrage van de lamp,
+// SENSOR_TARGET = wenswaarde. LAMP/TARGET komen alleen na een kalibratie.
+function formatBandLine(kind, values) {
+    return `${kind}|${values.map(v => v.toFixed(6)).join(',')}`;
+}
+
+function parseBandLine(kind, line) {
+    if (!line.startsWith(kind + '|')) return null;
+    return line.slice(kind.length + 1).split(',').map(parseFloat);
+}
+
 function formatSensorDataLine(values) {
-    return `SENSOR_DATA|${values.map(v => v.toFixed(4)).join(',')}`;
+    return formatBandLine('SENSOR_DATA', values);
 }
 
 function parseSensorDataLine(line) {
-    if (!line.startsWith('SENSOR_DATA|')) return null;
-    return line.slice('SENSOR_DATA|'.length).split(',').map(parseFloat);
+    return parseBandLine('SENSOR_DATA', line);
 }
 
 const SENSOR_READ_LINE = 'SENSOR_READ';
@@ -104,6 +115,7 @@ if (typeof module !== 'undefined' && module.exports) {
         formatSensorInfoLine, parseSensorInfoLine,
         formatSensorSettingsLine, parseSensorSettingsLine,
         formatSensorDataLine, parseSensorDataLine,
+        formatBandLine, parseBandLine,
         formatSensorSetLine, parseSensorSetLine,
         formatSensorDebugInfoLine, parseSensorDebugInfoLine,
         SENSOR_READ_LINE

@@ -3,8 +3,13 @@
 //! Registerwaarden en SMUX-tabellen komen overeen met de Adafruit_AS7341-
 //! bibliotheek (setup_F1F4_Clear_NIR / setup_F5F8_Clear_NIR, readAllChannels).
 //! Flicker-detectie is nog niet geïmplementeerd; die band rapporteert 0.
+//!
+//! Metingen worden teruggegeven in "basic counts" (ruwe telling gedeeld door
+//! gain x integratietijd in ms), zodat ze vergelijkbaar blijven als de gain
+//! verandert. `measure_auto` verlaagt de gain zelf als een band verzadigt.
 
-use biolights_core::sensor::SensorSettings;
+use biolights_core::control::{BANDS, BandVec, basic_counts};
+use biolights_core::sensor::{GAINS, SensorSettings};
 use embassy_rp::i2c::{Async, Error as I2cError, I2c};
 use embassy_rp::peripherals::I2C0;
 use embassy_time::{Duration, Instant, Timer};
@@ -102,11 +107,33 @@ impl Timing {
     }
 }
 
+/// Fractie van de volle schaal waarboven een meting als verzadigd geldt.
+const SATURATION: f32 = 0.9;
+/// Onder deze fractie mag de gain weer omhoog (tot de ingestelde maximale gain).
+const LOW_SIGNAL: f32 = 0.25;
+
 pub struct Measurement {
-    /// F1..F8, Clear, NIR, Flicker; genormaliseerd op volle schaal (0..1).
-    pub bands: [f32; 11],
+    /// F1..F8, Clear, NIR in basic counts.
+    pub bands: BandVec,
+    /// Hoogste ruwe telling van alle banden.
+    pub max_raw: u16,
+    pub saturated: bool,
     pub timing: Timing,
+    /// Gebruikte gain (index in GAINS).
+    pub gain_idx: u8,
     pub chip_id: u8,
+}
+
+impl Measurement {
+    /// De 11 waarden zoals SENSOR_DATA ze verwacht (Flicker = 0).
+    pub fn with_flicker(&self) -> [f32; 11] {
+        with_flicker(&self.bands)
+    }
+}
+
+/// 10 regelbanden aanvullen met de Flicker-band (0) voor het protocol.
+pub fn with_flicker(b: &BandVec) -> [f32; 11] {
+    core::array::from_fn(|i| if i < BANDS { b[i] } else { 0.0 })
 }
 
 pub struct As7341 {
@@ -157,17 +184,17 @@ impl As7341 {
     }
 
     /// Zet gain, integratietijd en LED volgens de instellingen.
-    pub async fn configure(&mut self, s: &SensorSettings) -> Result<Timing, SensorError> {
-        let r = self.configure_inner(s).await;
+    pub async fn configure(&mut self, s: &SensorSettings, gain_idx: u8) -> Result<Timing, SensorError> {
+        let r = self.configure_inner(s, gain_idx).await;
         if r.is_err() {
             self.invalidate();
         }
         r
     }
 
-    async fn configure_inner(&mut self, s: &SensorSettings) -> Result<Timing, SensorError> {
+    async fn configure_inner(&mut self, s: &SensorSettings, gain_idx: u8) -> Result<Timing, SensorError> {
         self.ensure_init().await?;
-        self.write(REG_CFG1, s.gain_idx & 0x1F).await?;
+        self.write(REG_CFG1, gain_idx & 0x1F).await?;
         let t = Timing::from_ms(s.integration_ms);
         self.write(REG_ATIME, t.atime).await?;
         self.i2c.write_async(ADDR, [REG_ASTEP_L, t.astep as u8, (t.astep >> 8) as u8]).await?;
@@ -186,35 +213,51 @@ impl As7341 {
         Ok(t)
     }
 
+    /// Meting met automatische gain: verzadigd -> gain omlaag en opnieuw meten;
+    /// weinig signaal -> gain de volgende keer omhoog, tot de ingestelde gain.
+    /// `gain_idx` is de lopende gain en wordt bijgewerkt.
+    pub async fn measure_auto(&mut self, s: &SensorSettings, gain_idx: &mut u8) -> Result<Measurement, SensorError> {
+        *gain_idx = (*gain_idx).min(s.gain_idx);
+        loop {
+            let m = self.measure(s, *gain_idx).await?;
+            let fs = m.timing.full_scale() as f32;
+            if m.saturated && *gain_idx > 0 {
+                *gain_idx -= 1;
+                continue;
+            }
+            if (m.max_raw as f32) < LOW_SIGNAL * fs && *gain_idx < s.gain_idx {
+                *gain_idx += 1;
+            }
+            return Ok(m);
+        }
+    }
+
     /// Volledige meting: twee SMUX-passes (F1-F4 en F5-F8), elk met Clear en NIR.
-    pub async fn measure(&mut self, s: &SensorSettings) -> Result<Measurement, SensorError> {
-        let r = self.measure_inner(s).await;
+    pub async fn measure(&mut self, s: &SensorSettings, gain_idx: u8) -> Result<Measurement, SensorError> {
+        let r = self.measure_inner(s, gain_idx).await;
         if r.is_err() {
             self.invalidate();
         }
         r
     }
 
-    async fn measure_inner(&mut self, s: &SensorSettings) -> Result<Measurement, SensorError> {
-        let timing = self.configure_inner(s).await?;
+    async fn measure_inner(&mut self, s: &SensorSettings, gain_idx: u8) -> Result<Measurement, SensorError> {
+        let timing = self.configure_inner(s, gain_idx).await?;
         let low = self.read_pass(&SMUX_F1_F4, timing).await?;
         let high = self.read_pass(&SMUX_F5_F8, timing).await?;
-        let fs = timing.full_scale() as f32;
-        let n = |raw: u16| (raw as f32 / fs).min(1.0);
-        let bands = [
-            n(low[0]),
-            n(low[1]),
-            n(low[2]),
-            n(low[3]),
-            n(high[0]),
-            n(high[1]),
-            n(high[2]),
-            n(high[3]),
-            n(high[4]), // Clear
-            n(high[5]), // NIR
-            0.0,        // Flicker: nog niet geïmplementeerd
-        ];
-        Ok(Measurement { bands, timing, chip_id: self.chip_id.unwrap_or(0) })
+        // F1..F4 uit de eerste pass, F5..F8 + Clear + NIR uit de tweede
+        let raw = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3], high[4], high[5]];
+        let gain = GAINS[gain_idx as usize];
+        let ms = timing.duration().as_micros() as f32 / 1000.0;
+        let max_raw = raw.iter().copied().max().unwrap_or(0);
+        Ok(Measurement {
+            bands: core::array::from_fn(|i| basic_counts(raw[i], gain, ms)),
+            max_raw,
+            saturated: max_raw as f32 >= SATURATION * timing.full_scale() as f32,
+            timing,
+            gain_idx,
+            chip_id: self.chip_id.unwrap_or(0),
+        })
     }
 
     async fn read_pass(&mut self, smux: &[u8; 20], timing: Timing) -> Result<[u16; 6], SensorError> {
