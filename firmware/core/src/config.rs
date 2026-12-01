@@ -17,6 +17,8 @@ const POINT_LEN: usize = 2 + 2 * CHANNELS;
 const BODY_LEN: usize = HEADER_LEN + MAX_SETPOINTS * POINT_LEN + CHANNELS * LABEL_LEN;
 /// Totale grootte van een geserialiseerde config inclusief CRC.
 pub const SERIALIZED_LEN: usize = BODY_LEN + 4;
+// Moet in één flash-sector passen (gecontroleerd tijdens het compileren).
+const _: () = assert!(SERIALIZED_LEN <= 4096);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -173,10 +175,5 @@ mod tests {
         let mut old = [0u8; SERIALIZED_LEN];
         old[..4].copy_from_slice(&0xAA55_AA55u32.to_le_bytes());
         assert_eq!(Config::deserialize(&old), None);
-    }
-
-    #[test]
-    fn past_in_een_flash_page() {
-        assert!(SERIALIZED_LEN <= 4096);
     }
 }

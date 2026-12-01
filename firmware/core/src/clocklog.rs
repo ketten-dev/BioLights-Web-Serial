@@ -22,25 +22,29 @@ pub fn encode(minute_of_day: u16) -> [u8; RECORD_LEN] {
     [a, b, c, d]
 }
 
-fn decode(rec: &[u8]) -> Option<u16> {
+fn decode(rec: &[u8; RECORD_LEN]) -> Option<u16> {
     let m = u16::from_le_bytes([rec[0], rec[1]]);
     let inv = u16::from_le_bytes([rec[2], rec[3]]);
     (m < MINUTES_PER_DAY && inv == !m).then_some(m)
 }
 
-fn is_erased(rec: &[u8]) -> bool {
+fn is_erased(rec: &[u8; RECORD_LEN]) -> bool {
     rec.iter().all(|b| *b == 0xFF)
+}
+
+fn records(sector: &[u8]) -> core::slice::Iter<'_, [u8; RECORD_LEN]> {
+    sector.as_chunks::<RECORD_LEN>().0.iter()
 }
 
 /// Laatst opgeslagen minuut-van-de-dag in de sector, of `None` als er geen is.
 pub fn latest(sector: &[u8]) -> Option<u16> {
-    sector.chunks_exact(RECORD_LEN).take_while(|r| !is_erased(r)).filter_map(decode).last()
+    records(sector).take_while(|r| !is_erased(r)).filter_map(decode).last()
 }
 
 /// Byte-offset van de eerste lege plek, of `None` als de sector vol is
 /// (dan eerst wissen en op offset 0 schrijven).
 pub fn next_free(sector: &[u8]) -> Option<usize> {
-    sector.chunks_exact(RECORD_LEN).position(is_erased).map(|i| i * RECORD_LEN)
+    records(sector).position(is_erased).map(|i| i * RECORD_LEN)
 }
 
 /// Kwartier-index (0..95) van een minuut-van-de-dag; de firmware slaat op

@@ -68,8 +68,8 @@ impl SensorSettings {
             }
             "led_enabled" => {
                 self.led_enabled = match value {
-                    v if v == 0.0 => false,
-                    v if v == 1.0 => true,
+                    0.0 => false,
+                    1.0 => true,
                     _ => return Err(SetError::InvalidValue),
                 };
             }
