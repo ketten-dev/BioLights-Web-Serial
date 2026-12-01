@@ -1,0 +1,8 @@
+[build]
+target = "thumbv6m-none-eabi" # RP2040 = Cortex-M0+
+
+# De zelf-meegeleverde mingw-gcc van de Rust GNU-toolchain mist de LTO-plugin;
+# laat host-code (build scripts, proc-macros, pc-tests) direct linken met rust-lld.
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld"]

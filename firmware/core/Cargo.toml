@@ -1,0 +1,9 @@
+[package]
+name = "biolights-core"
+version = "0.1.0"
+edition = "2024"
+description = "Hardware-onafhankelijke logica van de BioLights-firmware: protocol, schema-interpolatie, config-opslag"
+publish = false
+
+[dependencies]
+heapless = "0.9.4"

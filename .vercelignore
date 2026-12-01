@@ -1,6 +1,7 @@
 # Firmware BRONcode en build-tussenmap horen niet in de webdeploy.
 # pwm_controller.uf2 (root) juist WEL laten staan — de site's eigen
 # "Download .uf2"-knop (index.html) serveert dat bestand direct.
+firmware/
 main.cpp
 sensor_*.cpp
 sensor_*.h
