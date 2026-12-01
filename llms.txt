@@ -73,7 +73,7 @@ At the bottom of the **Communication Terminal** is the `Raw command` text box wi
 
 ### Main Action Toolbar
 - **`Connect via Serial`**:
-  Opens the browser's Web Serial port picker (requires Chrome, Edge, or Opera on desktop/Android; 115200 baud).
+  Opens the browser's Web Serial port picker (requires Chrome, Edge, or Opera on desktop/Android; 115200 baud). Right after connecting the app sends `READ` automatically: the clock is always taken over from the controller, the stored schedule only if you have not edited the preview yet (otherwise use **Read from Hardware**).
 - **`Save`**:
   Downloads the current 6 channel labels and 6 setpoints as a `biolights_config.json` file.
 - **`Load`**:

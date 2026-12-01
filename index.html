@@ -229,6 +229,23 @@
         // Dit is exact de waarde die de Sync-knop naar de hardware stuurt wanneer je op Sync drukt.
         let displayTimeMins = null;
 
+        // Automatische READ na "Connect via Serial": de klok neemt de webapp altijd over van de
+        // hardware, het schema alleen als de gebruiker de preview nog niet zelf heeft aangepast.
+        // Anders zou een net geplakt PROFILE|-recept of geladen bestand stilletjes overschreven
+        // worden door wat er op de controller staat (en daarna per ongeluk teruggesynct).
+        let autoReadPending = false;
+        let cleanPreviewSnapshot = null; // preview bij het laden van de pagina, of laatst gelijk aan de hardware
+
+        function previewSnapshot() {
+            const labels = [];
+            for (let i = 0; i < 6; i++) labels.push(document.getElementById(`lblCh${i}`).value);
+            return JSON.stringify({ setpoints: setpointsData, labels });
+        }
+
+        function previewIsClean() {
+            return cleanPreviewSnapshot !== null && previewSnapshot() === cleanPreviewSnapshot;
+        }
+
         // Geeft de tijd (in minuten sinds middernacht) die op dit moment gebruikt moet worden
         // voor sensor-polling: de weergegeven tijd als die bekend is, anders de echte systeemtijd
         // (zelfde idioom als de "Reset time"-knop hieronder).
@@ -555,7 +572,8 @@
             }
             // Gooi de hele tabel weg en bouw hem opnieuw op met de binnengehaalde data
             renderTable(); 
-            updateChart();
+            updateChart(); // werkt ook de achtergrond bij, nu met het schema van de hardware
+            cleanPreviewSnapshot = previewSnapshot();
             logToTerminal('INFO', 'Interface and clock synchronized.');
         }
 
@@ -875,6 +893,7 @@
             if (line.length === 0) return;
 
             if (line === "ACK") {
+                cleanPreviewSnapshot = previewSnapshot();
                 logToTerminal('INFO', 'Acknowledgement (ACK) received: settings successfully written to flash.');
                 const btn = document.getElementById('btnSync');
                 flashButtonState(btn, "✓ Saved!", 'bg-green-500', 'hover:bg-green-600', "Sync Time & Setpoints", 'bg-emerald-600', 'hover:bg-emerald-700');
@@ -889,12 +908,19 @@
             }
 
             if (line.startsWith("STATE|")) {
-                parseState(line);
+                if (autoReadPending && !previewIsClean()) {
+                    parsePicoTime(line.split('|')[1]);
+                    logToTerminal('INFO', 'Clock synchronized from hardware. Your edited preview was kept: click "Read from Hardware" to load the schedule stored on the controller instead.');
+                } else {
+                    parseState(line);
+                }
+                autoReadPending = false;
             } else if (line.startsWith("DUTY|")) {
                 parseDuty(line);
             } else if (line.startsWith("EMPTY|")) {
                 const parts = line.split('|');
                 parsePicoTime(parts[1]);
+                autoReadPending = false;
                 logToTerminal('INFO', 'No configuration stored on the hardware.');
             } else if (line.startsWith("SENSOR_INFO|")) {
                 handleSensorInfoLine(line);
@@ -1060,6 +1086,9 @@
 
                 // Start direct de oneindige meeluister-loop
                 readLoop();
+
+                // Haal meteen de klok (en bij een onaangepaste preview ook het schema) van de hardware op
+                await sendReadCommand(true);
             } catch (e) {
                 logToTerminal('ERR', `Connection error: ${e.message}`);
             }
@@ -1108,11 +1137,15 @@
         });
 
         // Roep tegen de Pico: "Vertel me wat er momenteel op je geheugen (Flash) staat!"
-        document.getElementById('btnRead').addEventListener('click', async () => {
+        // auto = true: automatisch na Connect (zie autoReadPending); false: de knop "Read from Hardware",
+        // die het schema van de controller altijd inlaadt.
+        async function sendReadCommand(auto) {
             if (!serialWriter) return;
+            autoReadPending = auto;
             await serialWriter.write(new TextEncoder().encode("READ\n"));
-            logToTerminal('TX', 'READ');
-        });
+            logToTerminal('TX', auto ? 'READ (automatic after connect)' : 'READ');
+        }
+        document.getElementById('btnRead').addEventListener('click', () => sendReadCommand(false));
 
         // Prullenbak icoontje voor terminal
         document.getElementById('btnClearTerminal').addEventListener('click', () => {
@@ -1720,11 +1753,16 @@
                     plugins: [chartDragPlugin, currentTimePlugin]
                 });
             }
+
+            // Achtergrond altijd synchroon met grafiek + tijdlijn: ook na een READ (nieuw schema),
+            // tijdens het slepen van setpoints en bij aanpassingen in de tabel of de labels.
+            updateAmbientBackground();
         }
         // --- APPLICATIE START ---
         // Activeer direct de twee render-functies zodat je geen leeg scherm hebt als je de HTML pagina laadt!
         renderTable();
         updateChart();
+        cleanPreviewSnapshot = previewSnapshot();
         checkUrlForProfile();
         getSingleSourceDocs();
         logToTerminal('INFO', 'BioLights ready. Click "Help" below the terminal (or type HELP) for commands, button guide, .uf2 firmware info, and AI recipe syntax.'); 
