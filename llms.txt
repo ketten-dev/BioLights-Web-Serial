@@ -35,6 +35,7 @@ At the bottom of the **Communication Terminal** is the `Raw command` text box wi
   Loads a 24-hour light schedule into the **Spectrum Editor** and **Setpoint Matrix** preview (without writing to hardware).
   - **CRITICAL FOR LLMs:** Do **NOT** invent JSON wrappers like `{"cmd":"load_recipe","data":{...}}` and do **NOT** use `"gpio1".."gpio6"` object keys or more than 6 setpoints! Always use the single-line `PROFILE|...` syntax below (or the strict 6-setpoint JSON schema with `"values": [v1,v2,v3,v4,v5,v6]`).
   - Each `<spN>` is `HH:MM,v1,v2,v3,v4,v5,v6` (24-hour time `00:00`–`23:59`, followed by 6 integer percentages `0`–`100` for `GPIO1`–`GPIO6`).
+  - **What the values mean:** each value is the **light the plant should receive** in that channel, as % of what that lamp channel gives at full power, **daylight included**. Without a sensor the lamp simply runs at these values. With a calibrated AS7341 sensor the controller measures the daylight and the lamps only add what is missing (a channel is never driven above its value). So for a greenhouse or windowsill, enter what the plant needs, not what the lamp should do: the controller saves energy on sunny days by itself.
   - Optional metadata segments at the end: `|CROP,<crop_name>|NOTE,<explanation>`.
   - Ready-to-paste example (16h Romaine lettuce transplants):
     ```text
@@ -48,6 +49,8 @@ At the bottom of the **Communication Terminal** is the `Raw command` text box wi
   The native hardware write command sent when you click **Sync Time & Setpoints**. Note: If you paste a `SYNC|...` line into `Raw command`, the web app loads it safely into the preview first so you can inspect it before clicking **Sync Time & Setpoints**.
 - **`SENSOR_READ`**
   Requests a spectral measurement from the connected I2C spectral sensor (e.g. AS7341) or active Mock scenario. Returns `SENSOR_INFO|...`, `SENSOR_SETTINGS|...`, and `SENSOR_DATA|...`.
+- **`CALIBRATE`**
+  Measures how the sensor sees each lamp channel (channels light up one by one for about 10 seconds; steady daylight does not disturb it). Replies `CAL|START`, `CAL|CH|<n>|<response>` per channel and `CAL|OK|measurable,...`. Required once for daylight compensation.
 - **`SENSOR_SET|<key>=<value>`**
   Changes a sensor parameter in Live or Mock mode. Supported keys for AS7341:
   - `SENSOR_SET|gain=8` — Gain multiplier (`0.5`, `1`, `2`, `4`, `8`, `16`, `32`, `64`, `128`, `256`, `512`)
@@ -86,12 +89,12 @@ At the bottom of the **Communication Terminal** is the `Raw command` text box wi
 ### Editor & Tabs
 - **`Spectrum Editor` (Top Chart)**:
   Shows the 24-hour PWM duty cycle curves (`0–100%`) across all 6 channels. Drag the round setpoint handles vertically to adjust percentages (snaps in 2% steps), drag the red dashed timeline horizontally to preview ambient light mixing, or click channel names in the legend on the right to hide/show individual channels.
-- **`Measured Spectrum` (Bottom Chart)**:
-  Reconstructs a continuous spectral distribution (350–1000 nm) from the spectral sensor bands using Gaussian FWHM curves.
+- **`Spectrum` (Bottom Chart)**:
+  Reconstructs a continuous spectral distribution (350–1000 nm) from the spectral sensor bands using Gaussian FWHM curves. After calibration it shows four lines: **Measured** (lamp + daylight), **Daylight** (measured − lamp), **Lamp** (what the LEDs add now) and **Target** (your setpoints).
 - **`Setpoint Matrix` Tab**:
   6 rows (setpoints in `HH:MM` 24-hour format) × 6 columns (`GPIO1` to `GPIO6`). Editing any channel header label (e.g. `"UV"`, `"Deep Blue"`, `"Hyper Red"`, or a wavelength in nm like `"450"`, `"660"`, `"730"`) automatically updates the line colour in the chart.
 - **`Sensor` Tab**:
-  Switch sensor mode between **Off**, **Mock** (uses `mock-sensor-scenario.json` or a custom scenario file), and **Live** (polls the physical I2C sensor over USB).
+  Switch sensor mode between **Off**, **Mock** (a simulated greenhouse with sun and passing clouds, from `mock-sensor-scenario.json`), and **Live** (polls the physical I2C sensor over USB). The **Calibrate lamp** button runs `CALIBRATE`.
 - **`Settings` Tab**:
   Adjust the hardware I2C bus speed (`10`, `50`, `100`, `400 kHz`) and the sensor polling interval (default `3000 ms`).
 
@@ -117,7 +120,8 @@ The `pwm_controller.uf2` binary runs on a **Raspberry Pi Pico (RP2040)** microco
 3. **I2C Spectral Sensor Driver (AS7341 11-Channel Spectrometer)**:
    - Reads 8 optical channels (`F1` 415nm, `F2` 445nm, `F3` 480nm, `F4` 515nm, `F5` 555nm, `F6` 590nm, `F7` 630nm, `F8` 680nm) plus `Clear` and `NIR` (910nm); the `Flicker` band is reported as `0` (flicker detection not implemented yet).
    - Sensor on I2C0: `GPIO8` = SDA, `GPIO9` = SCL. If no sensor answers, `SENSOR_INFO` reports it as not present.
-   - Configurable gain, integration time, and onboard LED current via `SENSOR_SET|...`, plus adjustable I2C clock frequency (`I2C_CONFIG|<khz>`).
+   - Configurable gain, integration time, and onboard LED current via `SENSOR_SET|...`, plus adjustable I2C clock frequency (`I2C_CONFIG|<khz>`). Values are reported in gain- and integration-time-compensated counts; the gain setting is the maximum and the controller lowers it automatically when bright daylight saturates the sensor.
+   - **Daylight compensation** (`SENSOR_SET|daylight_compensation=1`, default on after `CALIBRATE`): every 2 seconds the controller estimates the daylight (measured − lamp) and lowers each channel so lamp + daylight matches the setpoints; changes are ramped (max 10%/s) so passing clouds do not cause flicker. Channels the sensor cannot see (e.g. UV or far-red outside its bands) simply follow their setpoints.
 4. **How to Flash / Update `pwm_controller.uf2`**:
    - Download `pwm_controller.uf2` via the **Download .uf2** button.
    - Hold down the **BOOTSEL** button on the RP2040 board while connecting it to your computer via USB.

@@ -27,16 +27,20 @@ pub const BANDS: [(&str, Option<u16>, Option<u16>); 11] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SensorSettings {
     /// Index in [`GAINS`].
+    /// Index in [`GAINS`]: de maximale gain. Bij verzadiging (fel daglicht)
+    /// schakelt de firmware tijdelijk zelf lager; waarden zijn gain-gecompenseerd.
     pub gain_idx: u8,
     pub integration_ms: u16,
     pub led_enabled: bool,
     pub led_current_ma: u16,
+    /// Lampen vullen alleen het tekort aan op het daglicht (vereist kalibratie).
+    pub daylight_compensation: bool,
 }
 
 impl Default for SensorSettings {
     fn default() -> Self {
         // Zelfde startwaarden als de mock in de webapp.
-        Self { gain_idx: 4, integration_ms: 50, led_enabled: false, led_current_ma: 12 }
+        Self { gain_idx: 4, integration_ms: 50, led_enabled: false, led_current_ma: 12, daylight_compensation: true }
     }
 }
 
@@ -73,6 +77,13 @@ impl SensorSettings {
                     _ => return Err(SetError::InvalidValue),
                 };
             }
+            "daylight_compensation" => {
+                self.daylight_compensation = match value {
+                    0.0 => false,
+                    1.0 => true,
+                    _ => return Err(SetError::InvalidValue),
+                };
+            }
             "led_current_ma" => {
                 let v = value.clamp(LED_MA_MIN as f32, LED_MA_MAX as f32);
                 // stapgrootte 2 mA vanaf 4 mA
@@ -100,6 +111,7 @@ impl SensorSettings {
             } else {
                 d.led_current_ma
             },
+            daylight_compensation: self.daylight_compensation,
         }
     }
 }

@@ -33,6 +33,8 @@ pub enum Command<'a> {
     Version,
     /// `BOOTSEL` -> herstart in de USB-bootloader (nieuw; voor firmware-updates)
     Bootsel,
+    /// `CALIBRATE` -> meet hoe de sensor elk lampkanaal ziet (`CAL|...`)
+    Calibrate,
 }
 
 #[derive(Debug, PartialEq)]
@@ -101,6 +103,7 @@ pub fn parse(line: &str) -> Result<Command<'_>, ParseError> {
         ("SENSOR_READ", None) => Ok(Command::SensorRead),
         ("VERSION", None) => Ok(Command::Version),
         ("BOOTSEL", None) => Ok(Command::Bootsel),
+        ("CALIBRATE", None) => Ok(Command::Calibrate),
         ("SYNC", Some(rest)) => {
             let mut parts = rest.split('|');
             let time_min = parse_minutes(parts.next().unwrap_or(""))?;
@@ -190,16 +193,19 @@ pub fn write_sensor_settings(out: &mut impl Write, s: &SensorSettings) -> fmt::R
     write!(out, ",{}", s.gain())?;
     write!(out, "|integration_time_ms,number,{INTEGRATION_MS_MIN},{INTEGRATION_MS_MAX},1,{}", s.integration_ms)?;
     write!(out, "|led_enabled,enum,0,1,{}", s.led_enabled as u8)?;
-    write!(out, "|led_current_ma,number,{LED_MA_MIN},{LED_MA_MAX},2,{}", s.led_current_ma)
+    write!(out, "|led_current_ma,number,{LED_MA_MIN},{LED_MA_MAX},2,{}", s.led_current_ma)?;
+    write!(out, "|daylight_compensation,enum,0,1,{}", s.daylight_compensation as u8)
 }
 
-pub fn write_sensor_data(out: &mut impl Write, values: &[f32]) -> fmt::Result {
-    out.write_str("SENSOR_DATA|")?;
+/// `SENSOR_DATA|...` (gemeten), `SENSOR_LAMP|...` (lampbijdrage) of
+/// `SENSOR_TARGET|...` (wenswaarde), alle in basic counts per band.
+pub fn write_band_line(out: &mut impl Write, kind: &str, values: &[f32]) -> fmt::Result {
+    write!(out, "{kind}|")?;
     for (i, v) in values.iter().enumerate() {
         if i > 0 {
             out.write_char(',')?;
         }
-        write!(out, "{v:.4}")?;
+        write!(out, "{v:.6}")?;
     }
     Ok(())
 }
@@ -245,6 +251,7 @@ mod tests {
         assert_eq!(parse("SENSOR_SET|gain=16"), Ok(Command::SensorSet { key: "gain", value: 16.0 }));
         assert_eq!(parse("I2C_CONFIG|400"), Ok(Command::I2cConfig { khz: 400 }));
         assert_eq!(parse("I2C_CONFIG|300"), Err(ParseError::BadValue));
+        assert_eq!(parse("CALIBRATE"), Ok(Command::Calibrate));
         assert_eq!(parse("HELP"), Err(ParseError::UnknownCommand));
     }
 
@@ -270,7 +277,7 @@ mod tests {
         write_sensor_settings(&mut s, &SensorSettings::default()).unwrap();
         assert_eq!(
             s.as_str(),
-            "SENSOR_SETTINGS|gain,enum,0.5,1,2,4,8,16,32,64,128,256,512,8|integration_time_ms,number,1,1000,1,50|led_enabled,enum,0,1,0|led_current_ma,number,4,258,2,12"
+            "SENSOR_SETTINGS|gain,enum,0.5,1,2,4,8,16,32,64,128,256,512,8|integration_time_ms,number,1,1000,1,50|led_enabled,enum,0,1,0|led_current_ma,number,4,258,2,12|daylight_compensation,enum,0,1,1"
         );
         let mut s = Line::new();
         write_duty(&mut s, &[0.0, 50.5, 100.0, 1.25, 0.0, 33.333]).unwrap();

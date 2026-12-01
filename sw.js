@@ -1,5 +1,5 @@
 // Versienummer van de cache. Wijzig dit nummer (bv. v2) als je de HTML-code update!
-const CACHE_NAME = 'biolights-cache-v18';
+const CACHE_NAME = 'biolights-cache-v19';
 
 // De lijst met bestanden die ALTIJD offline beschikbaar moeten zijn
 const ASSETS_TO_CACHE = [
@@ -13,6 +13,7 @@ const ASSETS_TO_CACHE = [
   '/biolights_default_config.json',
   '/js/interpolation.js',
   '/js/sensor-protocol.js',
+  '/js/daylight-control.js',
   '/js/sensor-mock.js',
   '/js/wavelength-color.js',
   '/js/spectrum-curve.js',

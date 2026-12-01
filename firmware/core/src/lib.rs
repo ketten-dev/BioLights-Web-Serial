@@ -7,6 +7,7 @@
 
 pub mod clocklog;
 pub mod config;
+pub mod control;
 pub mod protocol;
 pub mod schedule;
 pub mod sensor;
