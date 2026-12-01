@@ -24,7 +24,7 @@
     "description": "Kas met daglicht: zon van sunrise tot sunset (minuten), peak = daglicht op het middaguur t.o.v. de rode lamp op 100%, cloudiness 0..1 = aandeel van de tijd dat er een wolk voor de zon zit.",
     "sunrise": 360,
     "sunset": 1260,
-    "peak": 0.6,
+    "peak": 0.4,
     "cloudiness": 0.5
   }
 }

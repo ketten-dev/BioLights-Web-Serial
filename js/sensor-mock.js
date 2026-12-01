@@ -4,66 +4,41 @@
 //
 // Verwacht als globals (via eerdere <script>-tags; in Node zet de testsetup ze op
 // `global`): interpolateFrame/interpolateValue, de format*/parse*-functies uit
-// sensor-protocol.js en de dc*-functies uit daylight-control.js.
+// sensor-protocol.js, de dc*-functies uit daylight-control.js en de spec*-functies
+// uit spectrum-model.js.
 //
 // Twee soorten scenario's:
 // - met `model` (standaard): fysisch model, gemeten = daglicht x wolken + lamp
 // - met alleen `timeline` (oude scenario-bestanden): vaste bandwaarden per tijdstip
 
-const MOCK_WL_MIN = 350, MOCK_WL_MAX = 1000, MOCK_WL_STEP = 2;
-
-// Emissiespectra van de 6 lampkanalen (piek nm, FWHM nm, relatief vermogen).
-// Witte LED = blauwe pomp + breed fosforspectrum.
-const MOCK_LEDS = [
-    [{ nm: 390, fwhm: 15, w: 0.6 }],                          // UV
-    [{ nm: 450, fwhm: 20, w: 1.0 }],                          // Deep Blue
-    [{ nm: 470, fwhm: 25, w: 1.0 }],                          // Blue
-    [{ nm: 450, fwhm: 20, w: 0.35 }, { nm: 570, fwhm: 120, w: 1.0 }], // White
-    [{ nm: 660, fwhm: 20, w: 1.0 }],                          // Hyper Red
-    [{ nm: 730, fwhm: 30, w: 0.8 }]                           // IR (far-red)
-];
-
-function mockGauss(x, mu, fwhm) {
-    const sigma = fwhm / (2 * Math.sqrt(2 * Math.log(2)));
-    return Math.exp(-((x - mu) ** 2) / (2 * sigma * sigma));
+// Spectra van de lampkanalen, sensorbanden en daglicht komen uit
+// js/spectrum-model.js, zodat de Mock en de spectrumgrafiek hetzelfde model delen.
+// De gesimuleerde lamp heeft de standaardkanalen (UV, Deep Blue, Blue, White,
+// Hyper Red, IR), ongeacht hoe de gebruiker de kanalen noemt - net als echte hardware.
+function mockLedResponses(bands) {
+    return SPEC_DEFAULT_LABELS.map((label, c) =>
+        specProject(bands, specLedSpectrum(specLedParts(label, c)), DC_BANDS));
 }
 
-// Gevoeligheid van een sensorband op golflengte wl. Clear = breed en vlak.
-function mockBandResponse(band, wl) {
-    if (band.label === 'Clear') return 0.15;
-    if (!Number.isFinite(band.wavelength_nm) || !Number.isFinite(band.fwhm_nm)) return 0;
-    return mockGauss(wl, band.wavelength_nm, band.fwhm_nm);
+// Sensortelling per modeleenheid: Hyper Red op 100% = 1.0 in zijn sterkste band.
+function mockSensorGain(bands) {
+    return 1 / (100 * Math.max(...mockLedResponses(bands)[4]));
 }
 
-// Sensorrespons (per band) op een spectrum f(wl).
-function mockProject(bands, f) {
-    return bands.slice(0, DC_BANDS).map(band => {
-        let sum = 0;
-        for (let wl = MOCK_WL_MIN; wl <= MOCK_WL_MAX; wl += MOCK_WL_STEP) sum += mockBandResponse(band, wl) * f(wl);
-        return sum * MOCK_WL_STEP;
-    });
-}
-
-// Kalibratiematrix M[band][kanaal] per 1% duty, met één gemeenschappelijke
-// schaal: UV/IR vallen daardoor (net als bij de echte sensor) grotendeels
-// buiten de banden en tellen als "niet meetbaar".
+// Kalibratiematrix M[band][kanaal] per 1% duty. UV/IR vallen (net als bij de
+// echte sensor) grotendeels buiten de banden en tellen als "niet meetbaar".
 function mockCalibration(bands) {
-    const cols = MOCK_LEDS.map(parts => mockProject(bands, wl =>
-        parts.reduce((s, p) => s + p.w * mockGauss(wl, p.nm, p.fwhm), 0)));
-    const scale = Math.max(...cols[4]); // Hyper Red op 100% = 1.0 in zijn sterkste band
+    const cols = mockLedResponses(bands);
+    const g = mockSensorGain(bands);
     const m = [];
-    for (let b = 0; b < DC_BANDS; b++) m.push(cols.map(col => col[b] / scale / 100));
+    for (let b = 0; b < DC_BANDS; b++) m.push(cols.map(col => col[b] * g));
     return m;
 }
 
-// Daglicht (zonnespectrum ~5800 K) op volle sterkte, in dezelfde eenheden.
+// Daglicht (zonnespectrum ~5800 K) op volle sterkte, in sensortellingen;
+// `peak` = sterkste band t.o.v. Hyper Red op 100%.
 function mockDaylightShape(bands, peak) {
-    const planck = wl => {
-        const l = wl * 1e-9;
-        return 1 / (l ** 5 * (Math.exp(1.4388e-2 / (l * 5800)) - 1));
-    };
-    const ref = planck(500);
-    const raw = mockProject(bands, wl => planck(wl) / ref);
+    const raw = specProject(bands, specDaylightShape(), DC_BANDS);
     const max = Math.max(...raw.slice(0, 8));
     return raw.map(v => v / max * peak);
 }
@@ -136,6 +111,8 @@ function mockMeasure(scenario, nowMinutes, targetDuty, nowMs) {
 
     return {
         measured,
+        m: st.m,
+        output: st.output.slice(),
         lamp: dcLamp(st.m, st.output),
         target: dcLamp(st.m, targetDuty),
         debug: [
@@ -166,6 +143,8 @@ function mockHandleCommand(scenario, line, nowMinutes, targetDuty = [0, 0, 0, 0,
             formatSensorDataLine(pad(r.measured)),
             formatBandLine('SENSOR_LAMP', pad(r.lamp)),
             formatBandLine('SENSOR_TARGET', pad(r.target)),
+            formatBandLine('SENSOR_OUTPUT', r.output),
+            ...formatCalLines(r.m),
             formatSensorDebugInfoLine(r.debug)
         ];
     }

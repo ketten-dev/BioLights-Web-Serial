@@ -6,6 +6,7 @@
 use core::fmt::{self, Write};
 
 use crate::config::I2C_SPEEDS_KHZ;
+use crate::control::Calibration;
 use crate::schedule::{Setpoint, Setpoints};
 use crate::sensor::{BANDS, GAINS, INTEGRATION_MS_MAX, INTEGRATION_MS_MIN, LED_MA_MAX, LED_MA_MIN, SensorSettings};
 use crate::{CHANNELS, Labels, MINUTES_PER_DAY, label_from};
@@ -210,6 +211,20 @@ pub fn write_band_line(out: &mut impl Write, kind: &str, values: &[f32]) -> fmt:
     Ok(())
 }
 
+/// `SENSOR_CAL|<kanaal 1-6>|...`: kalibratiekolom van één kanaal (basic counts per
+/// 1% duty, per band). Wetenschappelijke notatie, zodat kleine waarden (hoge gain,
+/// lange integratietijd) hun precisie houden; de webapp leest het met parseFloat.
+pub fn write_cal_line(out: &mut impl Write, cal: &Calibration, channel: usize) -> fmt::Result {
+    write!(out, "SENSOR_CAL|{}|", channel + 1)?;
+    for (b, row) in cal.m.iter().enumerate() {
+        if b > 0 {
+            out.write_char(',')?;
+        }
+        write!(out, "{:e}", row[channel])?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +297,18 @@ mod tests {
         let mut s = Line::new();
         write_duty(&mut s, &[0.0, 50.5, 100.0, 1.25, 0.0, 33.333]).unwrap();
         assert_eq!(s.as_str(), "DUTY|0.0,50.5,100.0,1.2,0.0,33.3");
+    }
+
+    #[test]
+    fn kalibratieregel_per_kanaal() {
+        let mut cal = Calibration::zero();
+        cal.m[0][1] = 0.0125;
+        cal.m[9][1] = 0.000_003_5;
+        let mut s = Line::new();
+        write_cal_line(&mut s, &cal, 1).unwrap();
+        assert_eq!(s.as_str(), "SENSOR_CAL|2|1.25e-2,0e0,0e0,0e0,0e0,0e0,0e0,0e0,0e0,3.5e-6");
+        let mut out = Line::new();
+        write_band_line(&mut out, "SENSOR_OUTPUT", &[0.0, 19.95, 100.0, 0.0, 0.0, 0.0]).unwrap();
+        assert!(out.starts_with("SENSOR_OUTPUT|0.000000,19.950001,100.000000,"));
     }
 }

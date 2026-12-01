@@ -1,5 +1,5 @@
 // Versienummer van de cache. Wijzig dit nummer (bv. v2) als je de HTML-code update!
-const CACHE_NAME = 'biolights-cache-v19';
+const CACHE_NAME = 'biolights-cache-v20';
 
 // De lijst met bestanden die ALTIJD offline beschikbaar moeten zijn
 const ASSETS_TO_CACHE = [
@@ -16,7 +16,7 @@ const ASSETS_TO_CACHE = [
   '/js/daylight-control.js',
   '/js/sensor-mock.js',
   '/js/wavelength-color.js',
-  '/js/spectrum-curve.js',
+  '/js/spectrum-model.js',
   '/js/profile-loader.js',
   '/mock-sensor-scenario.json',
   'https://cdn.tailwindcss.com',

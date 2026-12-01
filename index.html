@@ -103,10 +103,11 @@
             </div>
             <div class="mt-6 pt-6 border-t">
                 <h3 class="text-lg font-bold mb-1">Spectrum</h3>
-                <p class="text-xs text-gray-500 mb-2">The sensor measures <strong>lamp + daylight</strong> together. After calibration the controller estimates the daylight and the lamps only add what is missing to reach the <strong>target</strong> (your setpoints).</p>
+                <p class="text-xs text-gray-500 mb-2"><strong>Colour</strong> = the light your setpoints ask for at the timeline position. <strong>Solid line</strong> = measured (lamp + daylight), <strong>dashed line</strong> = what the lamps give now after daylight compensation, <strong>hatched</strong> = daylight. Measured light and daylight need a calibrated sensor (Sensor tab).</p>
                 <div class="w-full h-56">
                     <canvas id="spectrumChart"></canvas>
                 </div>
+                <p id="spectrumCaption" class="text-xs text-gray-500 mt-1"></p>
             </div>
         </div>
 
@@ -213,9 +214,9 @@
     <script src="js/interpolation.js"></script>
     <script src="js/sensor-protocol.js"></script>
     <script src="js/daylight-control.js"></script>
+    <script src="js/spectrum-model.js"></script>
     <script src="js/sensor-mock.js"></script>
     <script src="js/wavelength-color.js"></script>
-    <script src="js/spectrum-curve.js"></script>
     <script src="js/profile-loader.js"></script>
     <script>
         // --- 1. GLOBALE VARIABELEN ---
@@ -591,6 +592,9 @@
         // wenswaarde in dezelfde sensoreenheden mee; daglicht = gemeten - lamp.
         let lastLampValues = null;
         let lastTargetValues = null;
+        // Werkelijke lampstand (SENSOR_OUTPUT) en kalibratiematrix (SENSOR_CAL, [band][kanaal])
+        let lastOutputDuty = null;
+        let lastCalMatrix = null;
 
         // Wenswaarde per kanaal (0-100) op tijdstip nowMinutes volgens de setpoints in de preview
         function currentTargetDuty(nowMinutes) {
@@ -613,7 +617,7 @@
                 logToTerminal('INFO', `Sensor info received: ${parsed.sensorName} (${parsed.bands.length} bands).`);
             }
             renderSensorReadings(lastSensorInfo.bands, lastSensorValues);
-            renderSpectrumChart(lastSensorInfo.bands, lastSensorValues);
+            scheduleSpectrumRender();
         }
 
         function handleSensorSettingsLine(line) {
@@ -631,7 +635,7 @@
             lastTargetValues = null;
             if (lastSensorInfo) {
                 renderSensorReadings(lastSensorInfo.bands, lastSensorValues);
-                renderSpectrumChart(lastSensorInfo.bands, lastSensorValues);
+                scheduleSpectrumRender();
             }
         }
 
@@ -641,7 +645,7 @@
             if (kind === 'SENSOR_LAMP') lastLampValues = parsed; else lastTargetValues = parsed;
             if (lastSensorInfo && lastSensorValues) {
                 renderSensorReadings(lastSensorInfo.bands, lastSensorValues);
-                renderSpectrumChart(lastSensorInfo.bands, lastSensorValues);
+                scheduleSpectrumRender();
             }
         }
 
@@ -827,116 +831,151 @@
         }
 
         let spectrumChart = null;
+        let spectrumRenderPending = false;
 
-        // Bouwt een lineair canvas-kleurverloop over het getekende golflengte-
-        // bereik, met tussenstops uit wavelengthToCssColor(). Dit gebeurt in een
-        // plugin-hook (zelfde patroon als currentTimePlugin/chartDragPlugin
-        // hierboven) omdat de kleur van elk punt op de curve moet overeenkomen
-        // met zijn eigen golflengte — niet met colorKeywordMap, die is gekoppeld
-        // aan vrije-tekst LED-labels, niet aan een doorlopende golflengte-as.
-        const spectrumGradientPlugin = {
-            id: 'spectrumGradient',
-            beforeDatasetsDraw(chart) {
-                const dataset = chart.data.datasets[0];
-                if (!dataset || !dataset.data.length) return;
-                const { ctx, scales: { x } } = chart;
-                const firstWl = dataset.data[0].x;
-                const lastWl = dataset.data[dataset.data.length - 1].x;
-                const xStart = x.getPixelForValue(firstWl);
-                const xEnd = x.getPixelForValue(lastWl);
-                const gradient = ctx.createLinearGradient(xStart, 0, xEnd, 0);
-                const stopCount = 40;
-                for (let i = 0; i <= stopCount; i++) {
-                    const frac = i / stopCount;
-                    const wl = firstWl + frac * (lastWl - firstWl);
-                    gradient.addColorStop(frac, wavelengthToCssColor(wl));
-                }
-                dataset.backgroundColor = gradient;
+        // Kleurverloop over de golflengte-as, met tussenstops uit wavelengthToCssColor().
+        // Scriptable optie: Chart.js roept dit bij elke update aan, als de pixelposities
+        // van de as bekend zijn (ook na een resize).
+        let spectrumGradientCache = null;
+        function spectrumGradient(context) {
+            const { chart } = context;
+            const x = chart.scales.x;
+            if (!chart.chartArea || !x) return 'rgba(156, 163, 175, 0.4)';
+            const x0 = x.getPixelForValue(SPEC_WL_MIN);
+            const x1 = x.getPixelForValue(SPEC_WL_MAX);
+            if (spectrumGradientCache && spectrumGradientCache.x0 === x0 && spectrumGradientCache.x1 === x1) {
+                return spectrumGradientCache.gradient;
             }
-        };
+            const gradient = chart.ctx.createLinearGradient(x0, 0, x1, 0);
+            const stopCount = 40;
+            for (let i = 0; i <= stopCount; i++) {
+                const frac = i / stopCount;
+                gradient.addColorStop(frac, wavelengthToCssColor(SPEC_WL_MIN + frac * (SPEC_WL_MAX - SPEC_WL_MIN)));
+            }
+            spectrumGradientCache = { x0, x1, gradient };
+            return gradient;
+        }
 
-        // Tekent de gemeten spectrum-curve. Puur real-time: onafhankelijk van
-        // displayTimeMins/de sleepbare tijdlijn-cursor in de hoofdgrafiek.
-        // Aanroepen met null (geen sensor-data) wist een bestaande grafiek i.p.v.
-        // te tekenen, zodat dit ook dient als reset-functie bij Sensor-modus "Off".
-        // Datasets: 0 = gemeten (kleurverloop), 1 = daglicht, 2 = lamp, 3 = doel.
-        // Zonder kalibratie (geen SENSOR_LAMP/TARGET) blijven 1-3 leeg.
-        function renderSpectrumChart(bands, values) {
-            const toPoints = vec => computeSpectrumCurve(bands, vec, { rangeMin: 350, rangeMax: 1000, stepNm: 2 })
-                .map(p => ({ x: p.wavelength, y: p.intensity }));
-            let series = [[], [], [], []];
-            if (bands && values) {
-                const lamp = lastLampValues && lastLampValues.length === values.length ? lastLampValues : null;
-                const target = lastTargetValues && lastTargetValues.length === values.length ? lastTargetValues : null;
-                series = [
-                    toPoints(values),
-                    lamp ? toPoints(values.map((v, i) => Math.max(0, v - lamp[i]))) : [],
-                    lamp ? toPoints(lamp) : [],
-                    target ? toPoints(target) : []
-                ];
+        // Kleine patronen voor de vlakken (ook in de legenda bruikbaar)
+        function makeCanvasPattern(ctx, w, h, paint) {
+            const c = document.createElement('canvas');
+            c.width = w; c.height = h;
+            paint(c.getContext('2d'), w, h);
+            return ctx.createPattern(c, 'repeat');
+        }
+        const daylightHatch = (ctx) => makeCanvasPattern(ctx, 8, 8, (p) => {
+            p.fillStyle = 'rgba(251, 191, 36, 0.10)';
+            p.fillRect(0, 0, 8, 8);
+            p.strokeStyle = 'rgba(217, 119, 6, 0.55)';
+            p.lineWidth = 1.2;
+            p.beginPath();
+            p.moveTo(0, 8); p.lineTo(8, 0);
+            p.moveTo(-2, 2); p.lineTo(2, -2);
+            p.moveTo(6, 10); p.lineTo(10, 6);
+            p.stroke();
+        });
+        const rainbowSwatch = (ctx) => makeCanvasPattern(ctx, 40, 12, (p, w, h) => {
+            const g = p.createLinearGradient(0, 0, w, 0);
+            for (let i = 0; i <= 10; i++) g.addColorStop(i / 10, wavelengthToCssColor(400 + i * 30));
+            p.fillStyle = g;
+            p.fillRect(0, 0, w, h);
+        });
+
+        // Hertekenen bundelen: veel regels/sleepbewegingen achter elkaar = één keer tekenen
+        function scheduleSpectrumRender() {
+            if (spectrumRenderPending) return;
+            spectrumRenderPending = true;
+            // setTimeout i.p.v. requestAnimationFrame: die laatste pauzeert in een verborgen tab
+            setTimeout(() => {
+                spectrumRenderPending = false;
+                renderSpectrumChart();
+            }, 30);
+        }
+
+        function formatMins(mins) {
+            const m = ((Math.round(mins) % 1440) + 1440) % 1440;
+            return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+        }
+
+        // Datasets: 0 = gewenst (kleur, uit de setpoints op de tijdlijn), 1 = daglicht (gearceerd),
+        // 2 = gemeten (lijn), 3 = gecompenseerd (stippellijn, werkelijke lampstand).
+        // Gewenst is er altijd; de rest alleen met sensorgegevens (Mock of Live).
+        function renderSpectrumChart() {
+            const labels = [0, 1, 2, 3, 4, 5].map(c => document.getElementById(`lblCh${c}`).value);
+            const timeMins = getEffectiveTimeMins();
+            const sensorActive = sensorMode !== 'off';
+            const bands = lastSensorInfo && lastSensorInfo.present ? lastSensorInfo.bands : null;
+            const r = specCompute({
+                labels,
+                target: currentTargetDuty(timeMins),
+                output: sensorActive ? lastOutputDuty : null,
+                cal: sensorActive ? lastCalMatrix : null,
+                bands,
+                measured: sensorActive ? lastSensorValues : null
+            });
+            const toPoints = curve => (curve ? r.wl.map((x, i) => ({ x, y: curve[i] })) : []);
+            const series = [toPoints(r.desired), toPoints(r.daylight), toPoints(r.measured), toPoints(r.compensated)];
+
+            const notes = [`Colour: desired light at ${formatMins(timeMins)} (timeline).`];
+            if (r.compensated) notes.push('Lines: now.');
+            if (r.daylightLevel !== null) {
+                notes.push(`Daylight ≈ ${r.daylightLevel.toFixed(2)}× a lamp channel at 100% (400–700 nm).`);
+            } else if (sensorActive && bands && lastSensorValues && !lastCalMatrix) {
+                notes.push('Calibrate the lamp (Sensor tab) to show measured light and daylight.');
             }
+            document.getElementById('spectrumCaption').textContent = notes.join(' ');
 
             if (spectrumChart) {
                 series.forEach((data, i) => { spectrumChart.data.datasets[i].data = data; });
-                spectrumChart.options.plugins.legend.display = series[2].length > 0;
                 spectrumChart.update('none');
                 return;
             }
-            if (!bands || !values) return;
 
-            const line = (label, color, extra = {}) => ({
-                label, borderColor: color, borderWidth: 2, fill: false, pointRadius: 0, tension: 0.3, ...extra
-            });
             const ctx = document.getElementById('spectrumChart').getContext('2d');
+            const swatches = { 0: rainbowSwatch(ctx), 1: daylightHatch(ctx) };
+            const line = (label, color, extra = {}) => ({
+                label, borderColor: color, borderWidth: 2, fill: false, pointRadius: 0, tension: 0.2, ...extra
+            });
             spectrumChart = new Chart(ctx, {
                 type: 'line',
                 data: {
                     datasets: [
-                        // 'order': hoger = eerder getekend, dus de gevulde meetcurve onderop
-                        line('Measured (lamp + daylight)', '#94a3b8', { data: series[0], borderWidth: 1, fill: 'origin', order: 4 }),
-                        line('Daylight', '#d97706', { data: series[1], borderDash: [4, 3], order: 2 }),
-                        line('Lamp', '#312e81', { data: series[2], borderWidth: 2.5, order: 1 }),
-                        line('Target', '#111827', { data: series[3], borderDash: [6, 4], borderWidth: 2, order: 0 })
+                        // 'order': hoger = eerder getekend, dus de vlakken onderop
+                        line('Desired', 'rgba(17, 24, 39, 0.35)', { data: series[0], borderWidth: 1, fill: 'origin', backgroundColor: spectrumGradient, order: 4 }),
+                        line('Daylight', 'rgba(217, 119, 6, 0.9)', { data: series[1], borderWidth: 1, fill: 'origin', backgroundColor: swatches[1], order: 3 }),
+                        line('Measured', '#111827', { data: series[2], borderWidth: 2.5, order: 1 }),
+                        line('Compensated (lamps now)', '#4338ca', { data: series[3], borderDash: [6, 4], borderWidth: 2, order: 0 })
                     ]
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
                     animation: false,
-                    interaction: { mode: 'nearest', intersect: false },
+                    interaction: { mode: 'index', intersect: false },
                     plugins: {
-                        legend: { display: series[2].length > 0, labels: { boxHeight: 2, font: { size: 11 } } },
+                        legend: {
+                            labels: {
+                                boxHeight: 10,
+                                font: { size: 11 },
+                                filter: (item, data) => data.datasets[item.datasetIndex].data.length > 0,
+                                sort: (a, b) => a.datasetIndex - b.datasetIndex,
+                                generateLabels: (chart) => Chart.defaults.plugins.legend.labels.generateLabels(chart)
+                                    .map(item => (swatches[item.datasetIndex] ? { ...item, fillStyle: swatches[item.datasetIndex] } : item))
+                            }
+                        },
                         tooltip: {
                             callbacks: {
-                                title: (context) => `${Math.round(context[0].parsed.x)}nm`
+                                title: (context) => `${Math.round(context[0].parsed.x)} nm`,
+                                label: (context) => `${context.dataset.label}: ${context.parsed.y.toFixed(2)}`
                             }
                         }
                     },
                     scales: {
-                        x: {
-                            type: 'linear',
-                            min: 350,
-                            max: 1000,
-                            title: { display: true, text: 'Wavelength (nm)' }
-                        },
-                        y: {
-                            min: 0,
-                            title: { display: true, text: 'Sensor counts' }
-                        }
+                        x: { type: 'linear', min: 350, max: 1000, title: { display: true, text: 'Wavelength (nm)' } },
+                        y: { min: 0, title: { display: true, text: 'Relative spectral power' } }
                     }
-                },
-                plugins: [spectrumGradientPlugin]
+                }
             });
-            // Chart.js's built-in Filler plugin resolves/caches its fill style
-            // during the update phase, before our spectrumGradientPlugin's
-            // beforeDatasetsDraw hook (a draw-phase hook) gets a chance to set
-            // dataset.backgroundColor. On this very first render there is no
-            // previous cycle to fall back on, so without a second pass here the
-            // curve would paint with Chart.js's flat default fill instead of the
-            // wavelength gradient. Forcing one more full update immediately makes
-            // the gradient (already computed during the first pass) visible from
-            // the start, instead of only from the second call onward.
-            spectrumChart.update();
         }
 
         // Alle binnenkomende regels (Live via serial, Mock via de sensor-simulatie) lopen
@@ -955,7 +994,8 @@
 
             const isQuiet = line.startsWith("STATE|") || line.startsWith("DUTY|") || line.startsWith("EMPTY|") ||
                 line.startsWith("SENSOR_INFO|") || line.startsWith("SENSOR_SETTINGS|") || line.startsWith("SENSOR_DATA|") ||
-                line.startsWith("SENSOR_DEBUG_INFO|") || line.startsWith("SENSOR_LAMP|") || line.startsWith("SENSOR_TARGET|");
+                line.startsWith("SENSOR_DEBUG_INFO|") || line.startsWith("SENSOR_LAMP|") || line.startsWith("SENSOR_TARGET|") ||
+                line.startsWith("SENSOR_OUTPUT|") || line.startsWith("SENSOR_CAL|");
             if (!isQuiet) {
                 logToTerminal('RX', line);
             }
@@ -985,6 +1025,21 @@
                 handleBandLine('SENSOR_LAMP', line);
             } else if (line.startsWith("SENSOR_TARGET|")) {
                 handleBandLine('SENSOR_TARGET', line);
+            } else if (line.startsWith("SENSOR_OUTPUT|")) {
+                const duty = parseBandLine('SENSOR_OUTPUT', line);
+                if (duty && duty.length === 6 && duty.every(Number.isFinite)) {
+                    lastOutputDuty = duty;
+                    scheduleSpectrumRender();
+                }
+            } else if (line.startsWith("SENSOR_CAL|")) {
+                const cal = parseCalLine(line);
+                if (cal && cal.channel <= 6) {
+                    if (!lastCalMatrix || lastCalMatrix.length !== cal.values.length) {
+                        lastCalMatrix = cal.values.map(() => new Array(6).fill(0));
+                    }
+                    cal.values.forEach((v, b) => { lastCalMatrix[b][cal.channel - 1] = Number.isFinite(v) ? v : 0; });
+                    scheduleSpectrumRender();
+                }
             } else if (line.startsWith("SENSOR_DEBUG_INFO|")) {
                 handleSensorDebugInfoLine(line);
             } else if (line.startsWith("CAL|OK")) {
@@ -1359,11 +1414,13 @@
             lastSensorValues = null;
             lastLampValues = null;
             lastTargetValues = null;
+            lastOutputDuty = null;
+            lastCalMatrix = null;
             document.getElementById('sensorSettingsForm').innerHTML = '';
             document.getElementById('sensorReadingsList').innerHTML = '';
             document.getElementById('sensorDebugInfoPanel').innerHTML = '';
             document.getElementById('sensorNameDisplay').textContent = 'No sensor detected yet.';
-            renderSpectrumChart(null, null);
+            scheduleSpectrumRender();
 
             if (mode === 'off') {
                 return;
@@ -1575,6 +1632,7 @@
 
         // --- Dynamische ambient-achtergrondmenging ---
         function updateAmbientBackground() {
+            scheduleSpectrumRender(); // het gewenste spectrum volgt dezelfde tijd en setpoints
             const nu = displayTimeMins;
             // Als er nog geen tijd bekend is, doen we niks
             if (nu === null) return;

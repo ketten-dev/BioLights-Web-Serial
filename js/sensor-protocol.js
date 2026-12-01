@@ -69,6 +69,25 @@ function parseBandLine(kind, line) {
     return line.slice(kind.length + 1).split(',').map(parseFloat);
 }
 
+// Kalibratiematrix, één regel per kanaal: SENSOR_CAL|<kanaal 1-6>|<respons per band per 1% duty>.
+// SENSOR_OUTPUT|o1,...,o6 = werkelijke lampwaarde per kanaal (%) na compensatie.
+function formatCalLines(m) {
+    const channels = m.length ? m[0].length : 0;
+    const out = [];
+    for (let c = 0; c < channels; c++) {
+        out.push(formatBandLine(`SENSOR_CAL|${c + 1}`, m.map(row => row[c])));
+    }
+    return out;
+}
+
+function parseCalLine(line) {
+    if (!line.startsWith('SENSOR_CAL|')) return null;
+    const parts = line.split('|');
+    const channel = parseInt(parts[1], 10);
+    if (!(channel >= 1) || parts.length < 3) return null;
+    return { channel, values: parts[2].split(',').map(parseFloat) };
+}
+
 function formatSensorDataLine(values) {
     return formatBandLine('SENSOR_DATA', values);
 }
@@ -116,6 +135,7 @@ if (typeof module !== 'undefined' && module.exports) {
         formatSensorSettingsLine, parseSensorSettingsLine,
         formatSensorDataLine, parseSensorDataLine,
         formatBandLine, parseBandLine,
+        formatCalLines, parseCalLine,
         formatSensorSetLine, parseSensorSetLine,
         formatSensorDebugInfoLine, parseSensorDebugInfoLine,
         SENSOR_READ_LINE
