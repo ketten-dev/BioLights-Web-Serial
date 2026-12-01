@@ -48,7 +48,7 @@ At the bottom of the **Communication Terminal** is the `Raw command` text box wi
 - **`SYNC|<time_mins>|<sp1_mins>,v1,v2,v3,v4,v5,v6|...|<sp6_mins>,v1,v2,v3,v4,v5,v6|LABELS,l1,l2,l3,l4,l5,l6`**
   The native hardware write command sent when you click **Sync Time & Setpoints**. Note: If you paste a `SYNC|...` line into `Raw command`, the web app loads it safely into the preview first so you can inspect it before clicking **Sync Time & Setpoints**.
 - **`SENSOR_READ`**
-  Requests a spectral measurement from the connected I2C spectral sensor (e.g. AS7341) or active Mock scenario. Returns `SENSOR_INFO|...`, `SENSOR_SETTINGS|...`, and `SENSOR_DATA|...`.
+  Requests a spectral measurement from the connected I2C spectral sensor (e.g. AS7341) or active Mock scenario. Returns `SENSOR_INFO|...`, `SENSOR_SETTINGS|...`, `SENSOR_DATA|...` (measured band values), after calibration `SENSOR_LAMP|...` and `SENSOR_TARGET|...` (lamp share and target in the same units), `SENSOR_OUTPUT|o1,...,o6` (actual lamp output per channel in % after daylight compensation, also without a sensor), after calibration one `SENSOR_CAL|<channel>|...` line per channel (sensor response per band per 1% duty), and `SENSOR_DEBUG_INFO|...`.
 - **`CALIBRATE`**
   Measures how the sensor sees each lamp channel (channels light up one by one for about 10 seconds; steady daylight does not disturb it). Replies `CAL|START`, `CAL|CH|<n>|<response>` per channel and `CAL|OK|measurable,...`. Required once for daylight compensation.
 - **`SENSOR_SET|<key>=<value>`**
@@ -90,7 +90,7 @@ At the bottom of the **Communication Terminal** is the `Raw command` text box wi
 - **`Spectrum Editor` (Top Chart)**:
   Shows the 24-hour PWM duty cycle curves (`0–100%`) across all 6 channels. Drag the round setpoint handles vertically to adjust percentages (snaps in 2% steps), drag the red dashed timeline horizontally to preview ambient light mixing, or click channel names in the legend on the right to hide/show individual channels.
 - **`Spectrum` (Bottom Chart)**:
-  Reconstructs a continuous spectral distribution (350–1000 nm) from the spectral sensor bands using Gaussian FWHM curves. After calibration it shows four lines: **Measured** (lamp + daylight), **Daylight** (measured − lamp), **Lamp** (what the LEDs add now) and **Target** (your setpoints).
+  Shows the light spectrum (350–1000 nm) from a model of each channel's LED, chosen from its label (e.g. `Deep Blue` ≈ 450 nm, `Hyper Red` ≈ 660 nm, `White` = blue pump + phosphor, or a number such as `680` for a LED with that peak). **Colour** = the desired light from the setpoints at the timeline position (always shown, also without hardware, and follows the dragged timeline immediately). With a sensor (Mock or Live): **dashed line** = what the lamps give now after daylight compensation; after calibration also **solid line** = measured (lamp + daylight) and **hatched** = daylight, fitted as a ~5800 K sun spectrum. The calibration scales each channel to its real strength. The controller compensates per sensor band, so measured light can match the target band energy with a slightly different shape.
 - **`Setpoint Matrix` Tab**:
   6 rows (setpoints in `HH:MM` 24-hour format) × 6 columns (`GPIO1` to `GPIO6`). Editing any channel header label (e.g. `"UV"`, `"Deep Blue"`, `"Hyper Red"`, or a wavelength in nm like `"450"`, `"660"`, `"730"`) automatically updates the line colour in the chart.
 - **`Sensor` Tab**:

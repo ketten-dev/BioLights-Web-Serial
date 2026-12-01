@@ -158,7 +158,8 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
 }
 
 /// Uitgaande regels; producenten blokkeren nooit (bij vol of geen host: weg).
-static TX: Channel<CriticalSectionRawMutex, Line, 8> = Channel::new();
+/// Ruim genoeg voor één sensorrapport (13 regels) zonder dat de USB-taak tussendoor leegt.
+static TX: Channel<CriticalSectionRawMutex, Line, 16> = Channel::new();
 /// Opdrachten voor de sensortaak.
 static SENSOR: Channel<CriticalSectionRawMutex, SensorCmd, 4> = Channel::new();
 /// Schema of lampstand gewijzigd: PWM direct bijwerken.
@@ -645,6 +646,9 @@ fn report(result: &Result<Measurement, SensorError>, settings: &SensorSettings, 
     let _ = protocol::write_sensor_settings(&mut l, settings);
     send(l);
 
+    let (cal, output, target, mode) =
+        with_shared(|s| (s.config.calibration, s.output, s.target(), s.mode()));
+
     let mut dbg = Line::new();
     match result {
         Ok(m) => {
@@ -652,8 +656,6 @@ fn report(result: &Result<Measurement, SensorError>, settings: &SensorSettings, 
             let _ = protocol::write_band_line(&mut l, "SENSOR_DATA", &m.with_flicker());
             send(l);
 
-            let (cal, output, target, mode) =
-                with_shared(|s| (s.config.calibration, s.output, s.target(), s.mode()));
             if let Some(cal) = cal {
                 let mut l = Line::new();
                 let _ = protocol::write_band_line(&mut l, "SENSOR_LAMP", &with_flicker(&cal.lamp(&output)));
@@ -680,6 +682,19 @@ fn report(result: &Result<Measurement, SensorError>, settings: &SensorSettings, 
             if let SensorError::WrongId(id) = e {
                 let _ = write!(dbg, "|chip_id=0x{id:02X}");
             }
+        }
+    }
+
+    // Werkelijke lampstand en (indien aanwezig) de kalibratie, ook zonder sensor:
+    // daarmee tekent de webapp het gecompenseerde spectrum.
+    let mut l = Line::new();
+    let _ = protocol::write_band_line(&mut l, "SENSOR_OUTPUT", &output);
+    send(l);
+    if let Some(cal) = cal {
+        for c in 0..CHANNELS {
+            let mut l = Line::new();
+            let _ = protocol::write_cal_line(&mut l, &cal, c);
+            send(l);
         }
     }
     send(dbg);

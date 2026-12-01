@@ -28,7 +28,7 @@ Flash-opslag (laatste 8 KB, gereserveerd in `memory.x`):
 |---|---|
 | `READ` | `STATE\|TIME,<min>\|<t>,v1..v6\|...\|LABELS,l1..l6` + `DUTY\|v1..v6`, of `EMPTY\|TIME,<min>` |
 | `SYNC\|<min>\|<t>,v1..v6\|...\|LABELS,...` | `ACK` (opgeslagen in flash) |
-| `SENSOR_READ` | `SENSOR_INFO`, `SENSOR_SETTINGS`, `SENSOR_DATA`, `SENSOR_DEBUG_INFO` |
+| `SENSOR_READ` | `SENSOR_INFO`, `SENSOR_SETTINGS`, `SENSOR_DATA`, na kalibratie `SENSOR_LAMP` en `SENSOR_TARGET`, `SENSOR_OUTPUT` (lampstand %), na kalibratie 6× `SENSOR_CAL\|<kanaal>\|...`, `SENSOR_DEBUG_INFO` |
 | `SENSOR_SET\|key=value` | `SENSOR_SETTINGS` |
 | `I2C_CONFIG\|<10/50/100/400>` | `OK\|I2C_CONFIG\|<khz>` |
 | `VERSION` *(nieuw)* | `VERSION\|biolights-fw\|<versie>\|rust-embassy` |

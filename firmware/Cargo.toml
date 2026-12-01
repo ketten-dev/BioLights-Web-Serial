@@ -1,6 +1,6 @@
 [package]
 name = "biolights-fw"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "BioLights 6-kanaals PWM-controller firmware voor de RP2040 (Embassy)"
 publish = false
