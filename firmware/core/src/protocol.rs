@@ -14,6 +14,9 @@ use crate::{CHANNELS, Labels, MINUTES_PER_DAY, label_from};
 pub const LINE_LEN: usize = 640;
 pub type Line = heapless::String<LINE_LEN>;
 
+// Sync is veel groter dan de andere varianten (schema + labels, ~300 bytes); bewust
+// niet geboxt omdat er geen heap is en een commando direct wordt afgehandeld.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 pub enum Command<'a> {
     /// `READ` -> `STATE|...` of `EMPTY|...`

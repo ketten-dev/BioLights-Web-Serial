@@ -537,7 +537,7 @@
                 updateTimeDisplay();
                 if (pwmChart) pwmChart.update('none');
 
-                // --- NIEUW: Update de achtergrondkleur synchroon met de tijdslijn ---
+                // Achtergrondkleur synchroon met de tijdlijn
                 updateAmbientBackground();
             }
         }
@@ -577,7 +577,7 @@
             logToTerminal('INFO', 'Interface and clock synchronized.');
         }
 
-        // --- Sensor state (Deel 1: gevuld door Mock nu, door echte firmware zodra die bestaat) ---
+        // --- Sensor state (gevuld door de Mock of door de firmware in Live-modus) ---
         let lastSensorInfo = null;
         let lastSensorSettings = null;
         let lastSensorValues = null;
@@ -1077,7 +1077,7 @@
         document.getElementById('btnConnectSerial').addEventListener('click', async () => {
             try {
                 serialPort = await navigator.serial.requestPort(); // Pop-up voor de gebruiker
-                await serialPort.open({ baudRate: 115200 });       // Snelheid openen (moet gelijk zijn aan C++ code)
+                await serialPort.open({ baudRate: 115200 });       // Bij USB CDC formeel; de firmware negeert de baudrate
                 serialWriter = serialPort.writable.getWriter();    // Zender activeren
                 
                 document.getElementById('btnSync').disabled = false;
@@ -1512,7 +1512,7 @@
         };
         // interpolateFrame() en interpolateValue() komen nu uit js/interpolation.js
 
-        // --- NIEUW: Dynamische Ambient Achtergrondmenging ---
+        // --- Dynamische ambient-achtergrondmenging ---
         function updateAmbientBackground() {
             const nu = displayTimeMins;
             // Als er nog geen tijd bekend is, doen we niks
@@ -1766,7 +1766,7 @@
         checkUrlForProfile();
         getSingleSourceDocs();
         logToTerminal('INFO', 'BioLights ready. Click "Help" below the terminal (or type HELP) for commands, button guide, .uf2 firmware info, and AI recipe syntax.'); 
-		// --- NIEUW: PWA Service Worker Registratie ---
+		// --- PWA Service Worker-registratie ---
         // Controleer of de browser Service Workers ondersteunt
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
