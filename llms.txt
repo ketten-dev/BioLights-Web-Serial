@@ -56,6 +56,10 @@ At the bottom of the **Communication Terminal** is the `Raw command` text box wi
   - `SENSOR_SET|led_current_ma=12` — Sensor LED current in mA (`4` to `258`, step `2`)
 - **`I2C_CONFIG|<khz>`**
   Configures the controller's I2C bus clock speed in kHz (`10`, `50`, `100`, or `400`), e.g. `I2C_CONFIG|100`.
+- **`VERSION`**
+  Returns the firmware version, e.g. `VERSION|biolights-fw|0.2.0|rust-embassy`.
+- **`BOOTSEL`**
+  Reboots the controller into its USB bootloader (`RPI-RP2` drive) so a new `pwm_controller.uf2` can be copied without pressing the BOOTSEL button.
 
 ---
 
@@ -106,11 +110,13 @@ The `pwm_controller.uf2` binary runs on a **Raspberry Pi Pico (RP2040)** microco
      - `GPIO5`: Default **Hyper Red** (~660 nm)
      - `GPIO6`: Default **IR** (~730 nm Far-Red)
 2. **24-Hour Chronological Linear Interpolation (with Midnight Wrap-Around)**:
-   - Stores 6 setpoints `(time_mins, ch1..ch6)` and 6 channel labels in **non-volatile flash memory** (`SYNCREADSENS|` magic header) so the schedule survives power loss.
+   - Stores 6 setpoints `(time_mins, ch1..ch6)`, 6 channel labels and the sensor settings in **non-volatile flash memory** so the schedule survives power loss.
+   - The controller has no battery-backed clock: it saves the current time every 15 minutes and resumes from there after a power cut (the clock then lags by the length of the outage until the next **Sync Time & Setpoints**).
    - Continuously interpolates the exact PWM percentage between the previous and next chronological setpoint, wrapping smoothly across midnight (`1440 -> 0` minutes).
-   - Periodically reports the live calculated output over USB serial as `DUTY|<ch1>,<ch2>,<ch3>,<ch4>,<ch5>,<ch6>` and replies `ACK` when flash writes succeed.
+   - Reports the live calculated output as `DUTY|<ch1>,<ch2>,<ch3>,<ch4>,<ch5>,<ch6>` after every `READ`, and replies `ACK` when a `SYNC` has been written to flash. Errors are reported as `ERR|<reason>`.
 3. **I2C Spectral Sensor Driver (AS7341 11-Channel Spectrometer)**:
-   - Reads 8 optical channels (`F1` 415nm, `F2` 445nm, `F3` 480nm, `F4` 515nm, `F5` 555nm, `F6` 590nm, `F7` 630nm, `F8` 680nm) plus `Clear`, `NIR` (910nm), and `Flicker`.
+   - Reads 8 optical channels (`F1` 415nm, `F2` 445nm, `F3` 480nm, `F4` 515nm, `F5` 555nm, `F6` 590nm, `F7` 630nm, `F8` 680nm) plus `Clear` and `NIR` (910nm); the `Flicker` band is reported as `0` (flicker detection not implemented yet).
+   - Sensor on I2C0: `GPIO8` = SDA, `GPIO9` = SCL. If no sensor answers, `SENSOR_INFO` reports it as not present.
    - Configurable gain, integration time, and onboard LED current via `SENSOR_SET|...`, plus adjustable I2C clock frequency (`I2C_CONFIG|<khz>`).
 4. **How to Flash / Update `pwm_controller.uf2`**:
    - Download `pwm_controller.uf2` via the **Download .uf2** button.
