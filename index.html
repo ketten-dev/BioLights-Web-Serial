@@ -1898,6 +1898,24 @@
                     });
             });
         }
+
+        // --- Embed auto-height voor ketten.nl/biolights (geen eigen scrollbar in iframe) ---
+        if (window.self !== window.top) {
+            document.documentElement.style.overflow = 'hidden';
+            let lastSentHeight = 0;
+            const postEmbedHeight = () => {
+                const h = Math.ceil(document.body.getBoundingClientRect().height);
+                if (h > 0 && Math.abs(h - lastSentHeight) >= 2) {
+                    lastSentHeight = h;
+                    window.parent.postMessage({ type: 'biolights:height', height: h }, '*');
+                }
+            };
+            window.addEventListener('load', postEmbedHeight);
+            if ('ResizeObserver' in window) {
+                new ResizeObserver(postEmbedHeight).observe(document.body);
+            }
+            postEmbedHeight();
+        }
     </script>
 </body>
 </html>
